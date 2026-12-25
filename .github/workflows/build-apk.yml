@@ -7,6 +7,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     name: Build Release APK
@@ -79,3 +82,15 @@ jobs:
           path: app/build/outputs/apk/release/Bridge-Proxy.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish GitHub Release
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Bridge Proxy v1.0.${{ github.run_number }}
+          body: "Automatic Release APK build for Bridge Proxy."
+          make_latest: "true"
+          files: app/build/outputs/apk/release/Bridge-Proxy.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
