@@ -1,0 +1,6 @@
+{
+  "name": "Bridge Proxy",
+  "description": "اشتراک‌گذاری اتصال VPN از طریق هات‌اسپات گوشی، وای‌فای مشترک و وای‌فای مستقیم با سرورهای پروکسی HTTP و SOCKS5",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

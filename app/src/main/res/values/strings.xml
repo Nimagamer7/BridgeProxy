@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Bridge Proxy</string>
+    <string name="notification_channel_name">سرویس اشتراک‌گذاری VPN</string>
+    <string name="notification_channel_desc">نمایش وضعیت فعال بودن پروکسی و سرعت انتقال داده</string>
+    <string name="notification_title_running">Bridge Proxy فعال است</string>
+    <string name="notification_action_stop">توقف</string>
+</resources>
