@@ -380,9 +380,9 @@ fun HubScreen(
                                                 }
                                             }
                                             Spacer(modifier = Modifier.height(2.dp))
-                                            Row(
+                                            Column(
                                                 modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
                                                 OutlinedButton(
                                                     onClick = {
@@ -391,8 +391,9 @@ fun HubScreen(
                                                             localApState.password.orEmpty()
                                                         )
                                                     },
-                                                    modifier = Modifier.weight(1f),
-                                                    shape = RoundedCornerShape(12.dp)
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                                                 ) {
                                                     Icon(
                                                         imageVector = Icons.Rounded.QrCode2,
@@ -400,18 +401,19 @@ fun HubScreen(
                                                         modifier = Modifier.size(18.dp)
                                                     )
                                                     Spacer(modifier = Modifier.width(6.dp))
-                                                    Text(strings.localApShowQr)
+                                                    Text(strings.localApShowQr, maxLines = 1, softWrap = false)
                                                 }
                                                 Button(
                                                     onClick = onStopLocalAp,
-                                                    modifier = Modifier.weight(1f),
+                                                    modifier = Modifier.fillMaxWidth(),
                                                     colors = ButtonDefaults.buttonColors(
                                                         containerColor = MaterialTheme.colorScheme.errorContainer,
                                                         contentColor = MaterialTheme.colorScheme.onErrorContainer
                                                     ),
-                                                    shape = RoundedCornerShape(12.dp)
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                                                 ) {
-                                                    Text(strings.stopLocalAp, maxLines = 1)
+                                                    Text(strings.stopLocalAp, maxLines = 1, softWrap = false)
                                                 }
                                             }
                                         }

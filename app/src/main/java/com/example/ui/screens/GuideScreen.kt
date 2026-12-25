@@ -124,10 +124,10 @@ fun GuideScreen(
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "HTTP / HTTPS",
                                     style = MaterialTheme.typography.labelSmall,
@@ -135,13 +135,16 @@ fun GuideScreen(
                                 )
                                 LtrMonoText(
                                     text = "$activeIp:$httpPort",
-                                    fontSizeSp = 15f,
+                                    fontSizeSp = 13.5f,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
                             if (settings.socksEnabled) {
-                                Column(horizontalAlignment = Alignment.End) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalAlignment = Alignment.End
+                                ) {
                                     Text(
                                         text = "SOCKS5",
                                         style = MaterialTheme.typography.labelSmall,
@@ -149,7 +152,7 @@ fun GuideScreen(
                                     )
                                     LtrMonoText(
                                         text = "$activeIp:$socksPort",
-                                        fontSizeSp = 15f,
+                                        fontSizeSp = 13.5f,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.tertiary
                                     )
@@ -157,54 +160,62 @@ fun GuideScreen(
                             }
                         }
 
-                        Row(
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            OutlinedButton(
-                                onClick = { onCopyText(pacUrl) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("guide_copy_pac_button"),
-                                shape = RoundedCornerShape(12.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ContentCopy,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("PAC", maxLines = 1)
-                            }
-                            OutlinedButton(
-                                onClick = { onShowPacQr(pacUrl) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("guide_qr_button"),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.QrCode2,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(strings.showQr, maxLines = 1)
+                                OutlinedButton(
+                                    onClick = { onCopyText(pacUrl) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("guide_copy_pac_button"),
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("PAC", maxLines = 1, softWrap = false)
+                                }
+                                OutlinedButton(
+                                    onClick = { onShowPacQr(pacUrl) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("guide_qr_button"),
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.QrCode2,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(strings.showQr, maxLines = 1, softWrap = false)
+                                }
                             }
                             Button(
                                 onClick = onShareConnection,
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .fillMaxWidth()
                                     .testTag("guide_share_button"),
-                                shape = RoundedCornerShape(12.dp)
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Share,
                                     contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(17.dp)
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(strings.shareSettings, maxLines = 1)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(strings.shareSettings, maxLines = 1, softWrap = false)
                             }
                         }
                     }
