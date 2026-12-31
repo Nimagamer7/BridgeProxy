@@ -7,6 +7,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import java.io.DataInputStream
 import java.io.OutputStream
 import java.net.InetAddress
@@ -31,10 +32,14 @@ class Socks5ProxyServer(
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
-        val bindAddress = InetAddress.getByName(bindHost)
         val socket = ServerSocket()
         socket.reuseAddress = true
-        socket.bind(InetSocketAddress(bindAddress, port), 128)
+        if (bindHost == "0.0.0.0" || bindHost == "::") {
+            socket.bind(InetSocketAddress(port), 256)
+        } else {
+            val bindAddress = InetAddress.getByName(bindHost)
+            socket.bind(InetSocketAddress(bindAddress, port), 256)
+        }
         serverSocket = socket
 
         val serverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -48,7 +53,7 @@ class Socks5ProxyServer(
                     continue
                 }
                 serverScope.launch {
-                    handleClient(client)
+                    handleClient(client, serverScope)
                 }
             }
         }
@@ -64,8 +69,8 @@ class Socks5ProxyServer(
         scope = null
     }
 
-    private fun handleClient(clientSocket: Socket) {
-        val clientIp = clientSocket.inetAddress?.hostAddress ?: "unknown"
+    private fun handleClient(clientSocket: Socket, serverScope: CoroutineScope) {
+        val clientIp = (clientSocket.inetAddress?.hostAddress ?: "unknown").removePrefix("::ffff:")
         val closeToken = TrafficTelemetry.onConnectionOpened(clientIp)
         try {
             clientSocket.soTimeout = 30_000
@@ -75,7 +80,18 @@ class Socks5ProxyServer(
 
             // RFC 1928 Greeting
             val version = input.readUnsignedByte()
-            if (version != 0x05) return
+            if (version != 0x05) {
+                if (version == 'G'.code || version == 'P'.code || version == 'C'.code || version == 'H'.code) {
+                    TrafficTelemetry.addLog(
+                        protocol = ProxyProtocol.SOCKS5,
+                        clientIp = clientIp,
+                        target = "port:$port",
+                        status = "WRONG PORT (HTTP)",
+                        isSuccess = false
+                    )
+                }
+                return
+            }
             val nMethods = input.readUnsignedByte()
             val methods = ByteArray(nMethods)
             input.readFully(methods)
@@ -157,13 +173,27 @@ class Socks5ProxyServer(
             val label = "$targetHost:$targetPort"
             TrafficTelemetry.onRequestStarted(clientIp, label)
 
-            val remote = Socket()
-            try {
-                remote.connect(InetSocketAddress(targetHost, targetPort), 15_000)
-                remote.soTimeout = 60_000
-                remote.tcpNoDelay = true
-                clientSocket.soTimeout = 60_000
+            val remote = try {
+                UpstreamConnector.connect(
+                    host = targetHost,
+                    port = targetPort,
+                    timeoutMs = 12_000,
+                    soTimeoutMs = 120_000
+                )
+            } catch (e: Exception) {
+                runCatching { sendReply(output, 0x05) }
+                TrafficTelemetry.addLog(
+                    protocol = ProxyProtocol.SOCKS5,
+                    clientIp = clientIp,
+                    target = label,
+                    status = "ERR ${e.javaClass.simpleName}",
+                    isSuccess = false
+                )
+                return
+            }
 
+            try {
+                clientSocket.soTimeout = 120_000
                 sendReply(output, 0x00) // Succeeded
 
                 val remoteIn = remote.getInputStream()
@@ -172,7 +202,7 @@ class Socks5ProxyServer(
                 var upBytes = 0L
                 var downBytes = 0L
 
-                val downThread = Thread {
+                val downJob = serverScope.launch(Dispatchers.IO) {
                     try {
                         downBytes = TrafficTelemetry.relay(remoteIn, output, clientIp, isUpload = false)
                     } catch (_: Exception) {
@@ -180,7 +210,6 @@ class Socks5ProxyServer(
                         runCatching { clientSocket.shutdownOutput() }
                     }
                 }
-                downThread.start()
 
                 try {
                     upBytes = TrafficTelemetry.relay(input, remoteOut, clientIp, isUpload = true)
@@ -189,7 +218,7 @@ class Socks5ProxyServer(
                     runCatching { remote.shutdownOutput() }
                 }
 
-                runCatching { downThread.join(5_000) }
+                runBlocking { runCatching { downJob.join() } }
                 TrafficTelemetry.addLog(
                     protocol = ProxyProtocol.SOCKS5,
                     clientIp = clientIp,
@@ -199,7 +228,6 @@ class Socks5ProxyServer(
                     bytesTransferred = upBytes + downBytes
                 )
             } catch (e: Exception) {
-                runCatching { sendReply(output, 0x05) } // Connection refused
                 TrafficTelemetry.addLog(
                     protocol = ProxyProtocol.SOCKS5,
                     clientIp = clientIp,

@@ -134,7 +134,12 @@ data class AppStrings(
     val aboutCardTitle: String,
     val aboutCardBody: String,
     val notificationSubtextFmt: (ip: String, port: Int, clients: Int) -> String,
-    val stopActionLabel: String
+    val stopActionLabel: String,
+    val testProxy: String,
+    val testingProxy: String,
+    val wifiIsolationNote: String,
+    val tapInterfaceHint: String,
+    val bindWarningSingleIp: String
 )
 
 fun stringsFor(language: AppLanguage): AppStrings = when (language) {
@@ -308,7 +313,12 @@ val PersianStrings = AppStrings(
     aboutCardTitle = "نکته مهم درباره DNS و تماس‌های صوتی",
     aboutCardBody = "پروکسی HTTP/HTTPS و SOCKS5 تقریباً تمام ترافیک وب، مرورگرها و اپلیکیشن‌ها را از طریق VPN منتقل می‌کند. در آدرس زیر نیز اگر دستگاه دوم فقط IP:Port را در مرورگر باز کند، صفحه راهنمای مستقیم نمایش داده می‌شود.",
     notificationSubtextFmt = { ip, port, clients -> "$ip:$port  •  $clients دستگاه" },
-    stopActionLabel = "توقف"
+    stopActionLabel = "توقف",
+    testProxy = "تست اتصال پروکسی",
+    testingProxy = "در حال تست…",
+    wifiIsolationNote = "اگر در وای‌فای مشترک گوشی دوم وصل می‌شود ولی اینترنت ندارد، ممکن است AP Isolation روی مودم فعال باشد یا VPN در حال قطع شدن باشد.",
+    tapInterfaceHint = "برای انتخاب دستی IP روی هر رابط شبکه بزنید:",
+    bindWarningSingleIp = "گوش دادن روی همه رابط‌ها (0.0.0.0) خاموش است؛ برای کارکرد هم‌زمان هات‌اسپات و وای‌فای آن را در تنظیمات روشن کنید."
 )
 
 val EnglishStrings = AppStrings(
@@ -477,7 +487,12 @@ val EnglishStrings = AppStrings(
     aboutCardTitle = "Built-in browser help page",
     aboutCardBody = "If another device opens the HTTP proxy IP:Port directly in its browser, Bridge Proxy serves a quick status & PAC setup page automatically.",
     notificationSubtextFmt = { ip, port, clients -> "$ip:$port  •  $clients clients" },
-    stopActionLabel = "Stop"
+    stopActionLabel = "Stop",
+    testProxy = "Test Proxy Connection",
+    testingProxy = "Testing…",
+    wifiIsolationNote = "If the second device connects on shared Wi-Fi without data flow, check if AP/Client Isolation is enabled on your router.",
+    tapInterfaceHint = "Tap any interface to select its IP manually:",
+    bindWarningSingleIp = "Listen on all interfaces (0.0.0.0) is disabled; enable it in Settings so hotspot and Wi-Fi both work."
 )
 
 fun formatBytes(bytes: Long): String {

@@ -58,6 +58,7 @@ import com.example.model.NetworkSnapshot
 import com.example.model.ProxyEngineState
 import com.example.model.ProxySettings
 import com.example.model.ShareMode
+import com.example.ui.SelfTestState
 import com.example.ui.components.EndpointRow
 import com.example.ui.components.LtrMonoText
 import com.example.ui.components.PowerToggleOrb
@@ -76,9 +77,13 @@ fun HubScreen(
     engineState: ProxyEngineState,
     networkSnapshot: NetworkSnapshot,
     localApState: LocalApState,
+    selectedIpOverride: String?,
+    selfTestState: SelfTestState,
     uptimeMs: Long,
     onToggleProxy: () -> Unit,
     onSelectMode: (ShareMode) -> Unit,
+    onSelectIp: (String) -> Unit,
+    onRunSelfTest: () -> Unit,
     onOpenHotspotSettings: () -> Unit,
     onOpenWifiSettings: () -> Unit,
     onOpenVpnSettings: () -> Unit,
@@ -92,7 +97,7 @@ fun HubScreen(
     onShowWifiQr: (ssid: String, password: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val activeIp = networkSnapshot.bestIpFor(settings.shareMode, localApState.ipAddress)
+    val activeIp = networkSnapshot.bestIpFor(settings.shareMode, localApState.ipAddress, selectedIpOverride)
     val httpPort = engineState.httpListeningPort ?: settings.httpPort
     val socksPort = engineState.socksListeningPort ?: settings.socksPort
     val pacUrl = "http://$activeIp:$httpPort/proxy.pac"
@@ -303,6 +308,12 @@ fun HubScreen(
                                         text = strings.wifiWarningBanner,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = AmberWarn
+                                    )
+                                } else {
+                                    Text(
+                                        text = strings.wifiIsolationNote,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                                 OutlinedButton(
@@ -522,6 +533,62 @@ fun HubScreen(
                                 copyTestTag = "copy_socks_button"
                             )
                         }
+
+                        if (!settings.bindAllInterfaces) {
+                            Text(
+                                text = strings.bindWarningSingleIp,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AmberWarn
+                            )
+                        }
+
+                        if (engineState.isRunning) {
+                            OutlinedButton(
+                                onClick = onRunSelfTest,
+                                enabled = selfTestState !is SelfTestState.Running,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("self_test_button"),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                if (selfTestState is SelfTestState.Running) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(strings.testingProxy)
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Shield,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(strings.testProxy)
+                                }
+                            }
+                            when (selfTestState) {
+                                is SelfTestState.Success -> {
+                                    LtrMonoText(
+                                        text = "✓ ${selfTestState.message}",
+                                        fontSizeSp = 12f,
+                                        color = MaterialTheme.colorScheme.secondary,
+                                        maxLines = 2
+                                    )
+                                }
+                                is SelfTestState.Failure -> {
+                                    LtrMonoText(
+                                        text = "✕ ${selfTestState.message}",
+                                        fontSizeSp = 12f,
+                                        color = MaterialTheme.colorScheme.error,
+                                        maxLines = 3
+                                    )
+                                }
+                                else -> Unit
+                            }
+                        }
                     }
                 }
             }
@@ -626,24 +693,59 @@ fun HubScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         } else {
+                            Text(
+                                text = strings.tapInterfaceHint,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                             networkSnapshot.interfaces.forEach { info ->
-                                Row(
+                                val isSelected = info.address == activeIp
+                                Surface(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(vertical = 3.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .clickable { onSelectIp(info.address) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainer
+                                    },
+                                    border = BorderStroke(
+                                        width = 1.dp,
+                                        color = if (isSelected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.outlineVariant
+                                        }
+                                    )
                                 ) {
-                                    Text(
-                                        text = info.name,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    LtrMonoText(
-                                        text = info.address,
-                                        fontSizeSp = 12.5f,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "${info.name} • ${info.modeHint.name}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (isSelected) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                        LtrMonoText(
+                                            text = info.address,
+                                            fontSizeSp = 12.5f,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (isSelected) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }

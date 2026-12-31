@@ -108,6 +108,8 @@ fun TunnelShareApp(
     val engineState by viewModel.engineState.collectAsStateWithLifecycle()
     val networkSnapshot by viewModel.networkSnapshot.collectAsStateWithLifecycle()
     val localApState by viewModel.localApState.collectAsStateWithLifecycle()
+    val selectedIpOverride by viewModel.selectedIpOverride.collectAsStateWithLifecycle()
+    val selfTestState by viewModel.selfTestState.collectAsStateWithLifecycle()
     val logsPaused by viewModel.logsPaused.collectAsStateWithLifecycle()
     val uptimeMs by viewModel.uptimeMs.collectAsStateWithLifecycle()
 
@@ -133,7 +135,7 @@ fun TunnelShareApp(
     }
 
     fun shareConnectionDetails() {
-        val ip = networkSnapshot.bestIpFor(settings.shareMode, localApState.ipAddress)
+        val ip = networkSnapshot.bestIpFor(settings.shareMode, localApState.ipAddress, selectedIpOverride)
         val httpPort = engineState.httpListeningPort ?: settings.httpPort
         val socksPort = engineState.socksListeningPort ?: settings.socksPort
         val pacUrl = "http://$ip:$httpPort/proxy.pac"
@@ -318,9 +320,13 @@ fun TunnelShareApp(
                                 engineState = engineState,
                                 networkSnapshot = networkSnapshot,
                                 localApState = localApState,
+                                selectedIpOverride = selectedIpOverride,
+                                selfTestState = selfTestState,
                                 uptimeMs = uptimeMs,
                                 onToggleProxy = { onToggleProxyWithPermission() },
                                 onSelectMode = { viewModel.setShareMode(it) },
+                                onSelectIp = { viewModel.selectIpOverride(it) },
+                                onRunSelfTest = { viewModel.runProxySelfTest() },
                                 onOpenHotspotSettings = { viewModel.openHotspotSettings(context) },
                                 onOpenWifiSettings = { viewModel.openWifiSettings(context) },
                                 onOpenVpnSettings = { viewModel.openVpnSettings(context) },
@@ -372,6 +378,7 @@ fun TunnelShareApp(
                                 engineState = engineState,
                                 networkSnapshot = networkSnapshot,
                                 localApState = localApState,
+                                selectedIpOverride = selectedIpOverride,
                                 onCopyText = { copyToClipboard(it) },
                                 onShareConnection = { shareConnectionDetails() },
                                 onShowPacQr = { url ->

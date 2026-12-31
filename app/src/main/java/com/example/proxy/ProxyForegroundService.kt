@@ -43,6 +43,7 @@ class ProxyForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        UpstreamConnector.init(applicationContext)
         createNotificationChannel()
     }
 
@@ -67,8 +68,9 @@ class ProxyForegroundService : Service() {
                 val langName = intent?.getStringExtra(EXTRA_LANGUAGE) ?: AppLanguage.FA.name
                 currentLanguage = runCatching { AppLanguage.valueOf(langName) }.getOrDefault(AppLanguage.FA)
 
+                activeShareMode = shareMode
                 val snapshot = NetworkDetector.inspect(applicationContext)
-                currentAdvertisedIp = snapshot.bestIpFor(shareMode)
+                currentAdvertisedIp = snapshot.bestIpFor(activeShareMode, activeLocalApIp, activePreferredIp)
                 currentDisplayPort = if (httpEnabled) httpPort else socksPort
 
                 startInForeground(buildNotification(0, 0L, 0L))
@@ -115,8 +117,9 @@ class ProxyForegroundService : Service() {
         }
 
         val snapshot = NetworkDetector.inspect(applicationContext)
-        val bindHost = if (bindAll) "0.0.0.0" else snapshot.bestIpFor(shareMode)
-        currentAdvertisedIp = snapshot.bestIpFor(shareMode)
+        val initialIp = snapshot.bestIpFor(activeShareMode, activeLocalApIp, activePreferredIp)
+        val bindHost = if (bindAll) "0.0.0.0" else initialIp
+        currentAdvertisedIp = initialIp
 
         try {
             if (httpEnabled) {
@@ -127,7 +130,8 @@ class ProxyForegroundService : Service() {
                     authUsername = authUser,
                     authPassword = authPass,
                     advertisedIpProvider = {
-                        NetworkDetector.inspect(applicationContext).bestIpFor(shareMode)
+                        NetworkDetector.inspect(applicationContext)
+                            .bestIpFor(activeShareMode, activeLocalApIp, activePreferredIp)
                     }
                 )
                 http.start()
@@ -159,7 +163,11 @@ class ProxyForegroundService : Service() {
                     TrafficTelemetry.publishSnapshot()
                     val st = TrafficTelemetry.state.value
                     val liveSnapshot = NetworkDetector.inspect(applicationContext)
-                    currentAdvertisedIp = liveSnapshot.bestIpFor(shareMode)
+                    currentAdvertisedIp = liveSnapshot.bestIpFor(
+                        activeShareMode,
+                        activeLocalApIp,
+                        activePreferredIp
+                    )
                     val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                     nm.notify(
                         NOTIFICATION_ID,
@@ -332,5 +340,14 @@ class ProxyForegroundService : Service() {
         const val EXTRA_AUTH_PASS = "extra_auth_pass"
         const val EXTRA_KEEP_AWAKE = "extra_keep_awake"
         const val EXTRA_LANGUAGE = "extra_language"
+
+        @Volatile
+        var activeShareMode: ShareMode = ShareMode.HOTSPOT
+
+        @Volatile
+        var activeLocalApIp: String? = null
+
+        @Volatile
+        var activePreferredIp: String? = null
     }
 }

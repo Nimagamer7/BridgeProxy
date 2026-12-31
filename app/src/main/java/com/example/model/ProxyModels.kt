@@ -56,10 +56,19 @@ data class NetworkSnapshot(
     val primaryWifiIp: String? = null,
     val primaryLocalApIp: String? = null
 ) {
-    fun bestIpFor(mode: ShareMode, localApIpOverride: String? = null): String {
+    fun bestIpFor(
+        mode: ShareMode,
+        localApIpOverride: String? = null,
+        preferredIpOverride: String? = null
+    ): String {
+        if (!preferredIpOverride.isNullOrBlank() &&
+            interfaces.any { it.address == preferredIpOverride }
+        ) {
+            return preferredIpOverride
+        }
         return when (mode) {
             ShareMode.HOTSPOT -> primaryHotspotIp ?: primaryLocalApIp ?: primaryWifiIp ?: "192.168.43.1"
-            ShareMode.WIFI_LAN -> primaryWifiIp ?: primaryHotspotIp ?: primaryLocalApIp ?: "0.0.0.0"
+            ShareMode.WIFI_LAN -> primaryWifiIp ?: primaryHotspotIp ?: primaryLocalApIp ?: "192.168.1.1"
             ShareMode.LOCAL_AP -> localApIpOverride ?: primaryLocalApIp ?: primaryHotspotIp ?: "192.168.49.1"
         }
     }

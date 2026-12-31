@@ -38,6 +38,7 @@ class ProxyEngineTest {
                 val body = s.getInputStream().bufferedReader().readText()
                 assertTrue("Expected 200 OK for PAC", body.contains("200 OK"))
                 assertTrue("Expected PROXY directive", body.contains("PROXY 192.168.43.1:$proxyPort"))
+                assertTrue("PAC must not call dnsResolve", !body.contains("dnsResolve"))
             }
 
             // 2. Unauthenticated CONNECT should return 407

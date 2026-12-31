@@ -63,6 +63,7 @@ fun GuideScreen(
     engineState: ProxyEngineState,
     networkSnapshot: NetworkSnapshot,
     localApState: LocalApState,
+    selectedIpOverride: String? = null,
     onCopyText: (String) -> Unit,
     onShareConnection: () -> Unit,
     onShowPacQr: (String) -> Unit,
@@ -70,7 +71,7 @@ fun GuideScreen(
 ) {
     var selectedPlatform by rememberSaveable { mutableStateOf(GuidePlatform.ANDROID) }
 
-    val activeIp = networkSnapshot.bestIpFor(settings.shareMode, localApState.ipAddress)
+    val activeIp = networkSnapshot.bestIpFor(settings.shareMode, localApState.ipAddress, selectedIpOverride)
     val httpPort = engineState.httpListeningPort ?: settings.httpPort
     val socksPort = engineState.socksListeningPort ?: settings.socksPort
     val pacUrl = "http://$activeIp:$httpPort/proxy.pac"

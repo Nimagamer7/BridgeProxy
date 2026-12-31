@@ -7,6 +7,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -43,10 +44,15 @@ class HttpProxyServer(
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
-        val bindAddress = InetAddress.getByName(bindHost)
         val socket = ServerSocket()
         socket.reuseAddress = true
-        socket.bind(InetSocketAddress(bindAddress, port), 128)
+        if (bindHost == "0.0.0.0" || bindHost == "::") {
+            // Dual-stack wildcard so both IPv4 and IPv6 clients on Hotspot/Wi-Fi can connect
+            socket.bind(InetSocketAddress(port), 256)
+        } else {
+            val bindAddress = InetAddress.getByName(bindHost)
+            socket.bind(InetSocketAddress(bindAddress, port), 256)
+        }
         serverSocket = socket
 
         val serverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -60,7 +66,7 @@ class HttpProxyServer(
                     continue
                 }
                 serverScope.launch {
-                    handleClient(client)
+                    handleClient(client, serverScope)
                 }
             }
         }
@@ -76,8 +82,8 @@ class HttpProxyServer(
         scope = null
     }
 
-    private fun handleClient(clientSocket: Socket) {
-        val clientIp = clientSocket.inetAddress?.hostAddress ?: "unknown"
+    private fun handleClient(clientSocket: Socket, serverScope: CoroutineScope) {
+        val clientIp = cleanClientIp(clientSocket.inetAddress?.hostAddress)
         val closeToken = TrafficTelemetry.onConnectionOpened(clientIp)
         try {
             clientSocket.soTimeout = 30_000
@@ -85,13 +91,36 @@ class HttpProxyServer(
             val clientIn = BufferedInputStream(clientSocket.getInputStream(), 16 * 1024)
             val clientOut = clientSocket.getOutputStream()
 
+            // Peek first byte to detect SOCKS5 client accidentally sent to HTTP port
+            clientIn.mark(1)
+            val firstByte = clientIn.read()
+            if (firstByte == -1) return
+            if (firstByte == 0x05) {
+                TrafficTelemetry.addLog(
+                    protocol = ProxyProtocol.HTTP,
+                    clientIp = clientIp,
+                    target = "port:$port",
+                    status = "WRONG PORT (SOCKS5)",
+                    isSuccess = false
+                )
+                return
+            }
+            clientIn.reset()
+
             val headerBytes = readHeaders(clientIn) ?: return
             TrafficTelemetry.recordUpload(clientIp, headerBytes.size.toLong())
             val headerText = String(headerBytes, StandardCharsets.ISO_8859_1)
             val lines = headerText.split("\r\n")
             val requestLine = lines.firstOrNull()?.trim().orEmpty()
-            val parts = requestLine.split(" ")
+            val parts = requestLine.split(Regex("\\s+"))
             if (parts.size < 3) {
+                TrafficTelemetry.addLog(
+                    protocol = ProxyProtocol.HTTP,
+                    clientIp = clientIp,
+                    target = requestLine.take(40).ifBlank { "empty" },
+                    status = "400 BAD REQ",
+                    isSuccess = false
+                )
                 sendSimpleResponse(clientOut, "400 Bad Request", "Malformed proxy request.")
                 return
             }
@@ -147,12 +176,22 @@ class HttpProxyServer(
             }
 
             if (method == "CONNECT") {
-                handleConnectTunnel(clientSocket, clientIn, clientOut, clientIp, rawTarget)
+                handleConnectTunnel(clientSocket, clientIn, clientOut, clientIp, rawTarget, serverScope)
             } else {
-                handleHttpForward(clientSocket, clientIn, clientOut, clientIp, method, rawTarget, version, headers)
+                handleHttpForward(clientSocket, clientIn, clientOut, clientIp, method, rawTarget, version, headers, serverScope)
             }
-        } catch (_: Exception) {
-            // Normal client disconnect or socket timeout
+        } catch (e: Exception) {
+            // Only log unexpected errors (not normal EOF/timeout)
+            val name = e.javaClass.simpleName
+            if (name != "SocketTimeoutException" && name != "EOFException" && name != "SocketException") {
+                TrafficTelemetry.addLog(
+                    protocol = ProxyProtocol.HTTP,
+                    clientIp = clientIp,
+                    target = "proxy:$port",
+                    status = "ERR $name",
+                    isSuccess = false
+                )
+            }
         } finally {
             runCatching { clientSocket.close() }
             closeToken()
@@ -164,7 +203,8 @@ class HttpProxyServer(
         clientIn: InputStream,
         clientOut: OutputStream,
         clientIp: String,
-        target: String
+        target: String,
+        serverScope: CoroutineScope
     ) {
         val (host, portNum) = parseHostPort(target, defaultPort = 443) ?: run {
             sendSimpleResponse(clientOut, "400 Bad Request", "Invalid CONNECT host:port.")
@@ -173,12 +213,27 @@ class HttpProxyServer(
         val label = "$host:$portNum"
         TrafficTelemetry.onRequestStarted(clientIp, label)
 
-        val remote = Socket()
+        val remote = try {
+            UpstreamConnector.connect(
+                host = host,
+                port = portNum,
+                timeoutMs = 12_000,
+                soTimeoutMs = 120_000
+            )
+        } catch (e: Exception) {
+            TrafficTelemetry.addLog(
+                protocol = ProxyProtocol.HTTPS,
+                clientIp = clientIp,
+                target = label,
+                status = "502 ${e.javaClass.simpleName}",
+                isSuccess = false
+            )
+            runCatching { sendSimpleResponse(clientOut, "502 Bad Gateway", "Cannot reach $label (${e.javaClass.simpleName})") }
+            return
+        }
+
         try {
-            remote.connect(InetSocketAddress(host, portNum), 15_000)
-            remote.soTimeout = 60_000
-            remote.tcpNoDelay = true
-            clientSocket.soTimeout = 60_000
+            clientSocket.soTimeout = 120_000
 
             val established = "HTTP/1.1 200 Connection Established\r\n\r\n"
                 .toByteArray(StandardCharsets.ISO_8859_1)
@@ -192,7 +247,7 @@ class HttpProxyServer(
             var upBytes = 0L
             var downBytes = 0L
 
-            val downThread = Thread {
+            val downJob = serverScope.launch(Dispatchers.IO) {
                 try {
                     downBytes = TrafficTelemetry.relay(remoteIn, clientOut, clientIp, isUpload = false)
                 } catch (_: Exception) {
@@ -200,7 +255,6 @@ class HttpProxyServer(
                     runCatching { clientSocket.shutdownOutput() }
                 }
             }
-            downThread.start()
 
             try {
                 upBytes = TrafficTelemetry.relay(clientIn, remoteOut, clientIp, isUpload = true)
@@ -209,7 +263,10 @@ class HttpProxyServer(
                 runCatching { remote.shutdownOutput() }
             }
 
-            runCatching { downThread.join(5_000) }
+            runBlocking {
+                runCatching { downJob.join() }
+            }
+
             TrafficTelemetry.addLog(
                 protocol = ProxyProtocol.HTTPS,
                 clientIp = clientIp,
@@ -226,7 +283,6 @@ class HttpProxyServer(
                 status = "502 ${e.javaClass.simpleName}",
                 isSuccess = false
             )
-            runCatching { sendSimpleResponse(clientOut, "502 Bad Gateway", "Cannot reach $label") }
         } finally {
             runCatching { remote.close() }
         }
@@ -240,7 +296,8 @@ class HttpProxyServer(
         method: String,
         rawTarget: String,
         version: String,
-        headers: List<Pair<String, String>>
+        headers: List<Pair<String, String>>,
+        serverScope: CoroutineScope
     ) {
         val uri = runCatching { URI(rawTarget) }.getOrNull()
         val hostHeader = headers.firstOrNull { it.first.equals("Host", ignoreCase = true) }?.second
@@ -271,15 +328,40 @@ class HttpProxyServer(
         val label = if (targetPort == 80) targetHost else "$targetHost:$targetPort"
         TrafficTelemetry.onRequestStarted(clientIp, label)
 
-        val remote = Socket()
+        val remote = try {
+            UpstreamConnector.connect(
+                host = targetHost,
+                port = targetPort,
+                timeoutMs = 12_000,
+                soTimeoutMs = 120_000
+            )
+        } catch (e: Exception) {
+            TrafficTelemetry.addLog(
+                protocol = ProxyProtocol.HTTP,
+                clientIp = clientIp,
+                target = label,
+                status = "502 ${e.javaClass.simpleName}",
+                isSuccess = false
+            )
+            runCatching { sendSimpleResponse(clientOut, "502 Bad Gateway", "Cannot reach $label (${e.javaClass.simpleName})") }
+            return
+        }
+
         try {
-            remote.connect(InetSocketAddress(targetHost, targetPort), 15_000)
-            remote.soTimeout = 30_000
-            remote.tcpNoDelay = true
-            clientSocket.soTimeout = 30_000
+            clientSocket.soTimeout = 120_000
 
             val remoteOut = remote.getOutputStream()
             val remoteIn = remote.getInputStream()
+
+            val isUpgrade = headers.any { it.first.equals("Upgrade", ignoreCase = true) }
+            val expectContinue = headers.any {
+                it.first.equals("Expect", ignoreCase = true) &&
+                    it.second.contains("100-continue", ignoreCase = true)
+            }
+            val isChunked = headers.any {
+                it.first.equals("Transfer-Encoding", ignoreCase = true) &&
+                    it.second.contains("chunked", ignoreCase = true)
+            }
 
             val sb = StringBuilder()
             sb.append("$method $originPath $version\r\n")
@@ -288,11 +370,16 @@ class HttpProxyServer(
             for ((k, v) in headers) {
                 if (k.equals("Proxy-Connection", ignoreCase = true) ||
                     k.equals("Proxy-Authorization", ignoreCase = true) ||
-                    k.equals("Keep-Alive", ignoreCase = true)
+                    k.equals("Keep-Alive", ignoreCase = true) ||
+                    k.equals("Expect", ignoreCase = true)
                 ) continue
                 if (k.equals("Host", ignoreCase = true)) hasHost = true
                 if (k.equals("Connection", ignoreCase = true)) {
-                    sb.append("Connection: close\r\n")
+                    if (isUpgrade) {
+                        sb.append("Connection: $v\r\n")
+                    } else {
+                        sb.append("Connection: close\r\n")
+                    }
                     hasConn = true
                     continue
                 }
@@ -301,7 +388,7 @@ class HttpProxyServer(
             if (!hasHost) {
                 sb.append("Host: $label\r\n")
             }
-            if (!hasConn) {
+            if (!hasConn && !isUpgrade) {
                 sb.append("Connection: close\r\n")
             }
             sb.append("\r\n")
@@ -310,13 +397,51 @@ class HttpProxyServer(
             remoteOut.write(reqBytes)
             remoteOut.flush()
 
-            // Forward request body if Content-Length is present
+            // Immediately satisfy Expect: 100-continue so upload clients start sending body bytes
+            if (expectContinue) {
+                val cont = "HTTP/1.1 100 Continue\r\n\r\n".toByteArray(StandardCharsets.ISO_8859_1)
+                clientOut.write(cont)
+                clientOut.flush()
+            }
+
+            var bodySent = 0L
+            if (isUpgrade) {
+                // Full-duplex relay for WebSocket / HTTP upgrades
+                var downBytes = 0L
+                val downJob = serverScope.launch(Dispatchers.IO) {
+                    try {
+                        downBytes = TrafficTelemetry.relay(remoteIn, clientOut, clientIp, isUpload = false)
+                    } catch (_: Exception) {
+                    } finally {
+                        runCatching { clientSocket.shutdownOutput() }
+                    }
+                }
+                try {
+                    bodySent = TrafficTelemetry.relay(clientIn, remoteOut, clientIp, isUpload = true)
+                } catch (_: Exception) {
+                } finally {
+                    runCatching { remote.shutdownOutput() }
+                }
+                runBlocking { runCatching { downJob.join() } }
+                TrafficTelemetry.addLog(
+                    protocol = ProxyProtocol.HTTP,
+                    clientIp = clientIp,
+                    target = label,
+                    status = "101 WS",
+                    isSuccess = true,
+                    bytesTransferred = reqBytes.size + bodySent + downBytes
+                )
+                return
+            }
+
+            // Forward request body (Content-Length or Transfer-Encoding: chunked)
             val contentLength = headers.firstOrNull {
                 it.first.equals("Content-Length", ignoreCase = true)
             }?.second?.toLongOrNull() ?: 0L
 
-            var bodySent = 0L
-            if (contentLength > 0L) {
+            if (isChunked) {
+                bodySent = copyChunkedBody(clientIn, remoteOut, clientIp)
+            } else if (contentLength > 0L) {
                 bodySent = copyExact(clientIn, remoteOut, contentLength, clientIp)
             }
 
@@ -345,15 +470,22 @@ class HttpProxyServer(
 
     private fun servePacFile(clientIp: String, out: OutputStream, headers: List<Pair<String, String>>) {
         val hostHdr = headers.firstOrNull { it.first.equals("Host", ignoreCase = true) }?.second
-        val proxyHost = hostHdr?.substringBefore(':')?.takeIf { it.isNotBlank() && it != "0.0.0.0" }
-            ?: advertisedIpProvider()
+        val parsedHost = hostHdr?.substringBefore(':')?.trim()?.removePrefix("[")?.removeSuffix("]")
+        val proxyHost = parsedHost?.takeIf {
+            it.isNotBlank() && it != "0.0.0.0" && it != "127.0.0.1" && it != "localhost"
+        } ?: advertisedIpProvider()
+
+        // No dnsResolve()! Calling dnsResolve() on the client device causes timeouts
+        // and poisoned DNS (e.g. 10.x.x.x) to match private ranges and bypass the proxy.
         val pac = """
             function FindProxyForURL(url, host) {
                 if (isPlainHostName(host) ||
+                    host === "localhost" ||
                     shExpMatch(host, "*.local") ||
-                    isInNet(dnsResolve(host), "10.0.0.0", "255.0.0.0") ||
-                    isInNet(dnsResolve(host), "127.0.0.0", "255.0.0.0") ||
-                    isInNet(dnsResolve(host), "192.168.0.0", "255.255.0.0")) {
+                    shExpMatch(host, "127.*") ||
+                    shExpMatch(host, "10.*") ||
+                    shExpMatch(host, "192.168.*") ||
+                    /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(host)) {
                     return "DIRECT";
                 }
                 return "PROXY $proxyHost:$port";
@@ -364,7 +496,7 @@ class HttpProxyServer(
             append("HTTP/1.1 200 OK\r\n")
             append("Content-Type: application/x-ns-proxy-autoconfig\r\n")
             append("Content-Length: ${pac.size}\r\n")
-            append("Cache-Control: no-cache\r\n")
+            append("Cache-Control: no-cache, no-store, must-revalidate\r\n")
             append("Connection: close\r\n\r\n")
         }.toByteArray(StandardCharsets.ISO_8859_1)
 
@@ -377,8 +509,10 @@ class HttpProxyServer(
 
     private fun serveHelpPage(clientIp: String, out: OutputStream, headers: List<Pair<String, String>>) {
         val hostHdr = headers.firstOrNull { it.first.equals("Host", ignoreCase = true) }?.second
-        val proxyHost = hostHdr?.substringBefore(':')?.takeIf { it.isNotBlank() }
-            ?: advertisedIpProvider()
+        val parsedHost = hostHdr?.substringBefore(':')?.trim()?.removePrefix("[")?.removeSuffix("]")
+        val proxyHost = parsedHost?.takeIf {
+            it.isNotBlank() && it != "0.0.0.0" && it != "127.0.0.1"
+        } ?: advertisedIpProvider()
         val html = """
             <!doctype html>
             <html lang="fa" dir="rtl">
@@ -422,7 +556,7 @@ class HttpProxyServer(
     private fun readHeaders(input: InputStream): ByteArray? {
         val out = ByteArrayOutputStream(1024)
         var state = 0
-        while (out.size() < 16 * 1024) {
+        while (out.size() < 32 * 1024) {
             val b = input.read()
             if (b == -1) return null
             out.write(b)
@@ -438,9 +572,62 @@ class HttpProxyServer(
         return null
     }
 
+    private fun readAsciiLine(input: InputStream): String? {
+        val out = ByteArrayOutputStream(64)
+        while (out.size() < 4096) {
+            val b = input.read()
+            if (b == -1) return if (out.size() == 0) null else out.toString("ISO-8859-1")
+            if (b == '\n'.code) return out.toString("ISO-8859-1").trimEnd('\r')
+            out.write(b)
+        }
+        return null
+    }
+
+    private fun copyChunkedBody(input: InputStream, output: OutputStream, clientIp: String): Long {
+        var total = 0L
+        while (true) {
+            val sizeLine = readAsciiLine(input) ?: break
+            val sizeLineBytes = "$sizeLine\r\n".toByteArray(StandardCharsets.ISO_8859_1)
+            output.write(sizeLineBytes)
+            total += sizeLineBytes.size
+            TrafficTelemetry.recordUpload(clientIp, sizeLineBytes.size.toLong())
+
+            val chunkSizeHex = sizeLine.substringBefore(';').trim()
+            val chunkSize = chunkSizeHex.toLongOrNull(16) ?: break
+            if (chunkSize == 0L) {
+                // Forward optional trailer headers up to blank line
+                while (true) {
+                    val trailer = readAsciiLine(input) ?: break
+                    val trailerBytes = "$trailer\r\n".toByteArray(StandardCharsets.ISO_8859_1)
+                    output.write(trailerBytes)
+                    total += trailerBytes.size
+                    TrafficTelemetry.recordUpload(clientIp, trailerBytes.size.toLong())
+                    if (trailer.isEmpty()) break
+                }
+                output.flush()
+                break
+            }
+            total += copyExact(input, output, chunkSize, clientIp)
+            val crlf = ByteArray(2)
+            var got = 0
+            while (got < 2) {
+                val r = input.read(crlf, got, 2 - got)
+                if (r == -1) break
+                got += r
+            }
+            if (got > 0) {
+                output.write(crlf, 0, got)
+                output.flush()
+                total += got
+                TrafficTelemetry.recordUpload(clientIp, got.toLong())
+            }
+        }
+        return total
+    }
+
     private fun copyExact(input: InputStream, output: OutputStream, length: Long, clientIp: String): Long {
         var remaining = length
-        val buffer = ByteArray(8192)
+        val buffer = ByteArray(16 * 1024)
         var sent = 0L
         while (remaining > 0) {
             val toRead = minOf(remaining, buffer.size.toLong()).toInt()
@@ -495,5 +682,10 @@ class HttpProxyServer(
         out.write(header)
         out.write(body)
         out.flush()
+    }
+
+    private fun cleanClientIp(raw: String?): String {
+        if (raw.isNullOrBlank()) return "unknown"
+        return raw.removePrefix("::ffff:")
     }
 }
